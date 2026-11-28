@@ -89,6 +89,11 @@ with st.sidebar:
     """, unsafe_allow_html=True)
 
     st.markdown("## 📍 Location")
+    # Apply the map selection before Streamlit creates the coordinate widgets.
+    selected = st.session_state.pop("pending_hotspot", None)
+    if selected is not None:
+        st.session_state.search_lat, st.session_state.search_lon = selected
+        st.session_state.focused_hotspot = selected
     
     # Initialize search coordinates if not set
     if 'search_lat' not in st.session_state:
@@ -355,7 +360,8 @@ with tab1:
         show_hotspots = st.toggle("🔴 Show Global Hotspots", value=False)
 
     # ── Folium Map ──
-    map_zoom = 3 if show_hotspots else 11
+    focused = st.session_state.get("focused_hotspot") == coordinates
+    map_zoom = 3 if show_hotspots and not focused else 11
     m = folium.Map(
         location=[sim_lat, sim_lon],
         zoom_start=map_zoom,
@@ -431,6 +437,7 @@ with tab1:
 
     # ── Hotspot Layer (toggled) ──
     if show_hotspots and not df.empty:
+        st.caption("Zoom into a cluster and click a hotspot dot to load its coordinates, weather and wind scenario.")
         cluster = MarkerCluster(name="🔥 MODIS Hotspots").add_to(m)
         # Sample if too many points for performance
         display_df = df.sample(min(len(df), 2000), random_state=42) if len(df) > 2000 else df
@@ -467,7 +474,28 @@ with tab1:
 
     # Render map in a styled container
     st.markdown('<div class="map-container">', unsafe_allow_html=True)
-    st_folium(m, width=None, height=520, use_container_width=True, returned_objects=[])
+    map_event = st_folium(
+        m, width=None, height=520, use_container_width=True,
+        key=f"scenario-map-{sim_lat}-{sim_lon}-{show_hotspots}",
+        returned_objects=["last_active_drawing"] if show_hotspots else [],
+    )
+    if show_hotspots and not df.empty:
+        # MarkerCluster forwards the clicked child layer. Its GeoJSON point
+        # contains the dot's center, even when the click lands on its edge.
+        feature = (map_event or {}).get("last_active_drawing") or {}
+        geometry = feature.get("geometry") or {}
+        if geometry.get("type") == "Point":
+            lon, lat = geometry["coordinates"][:2]
+            matching = display_df[
+                (display_df.latitude.round(6) == round(lat, 6))
+                & (display_df.longitude.round(6) == round(lon, 6))
+            ]
+            if not matching.empty:
+                point = matching.iloc[0]
+                selected = (float(point.latitude), float(point.longitude))
+                if selected != coordinates:
+                    st.session_state.pending_hotspot = selected
+                    st.rerun()
     st.markdown('</div>', unsafe_allow_html=True)
 
     # ── Map Legend ──
